@@ -549,7 +549,6 @@
           ],
           "pathPattern": "/inventory-import/purge-aged-logs",
           "modulePermissions": [
-            "configuration.entries.collection.get",
             "mod-settings.entries.collection.get",
             "mod-settings.global.read.mod-inventory-update.manage"
           ],
@@ -564,7 +563,6 @@
           ],
           "pathPattern": "/inventory-import/purge-aged-metrics",
           "modulePermissions": [
-            "configuration.entries.collection.get",
             "mod-settings.entries.collection.get",
             "mod-settings.global.read.mod-inventory-update.manage"
           ],

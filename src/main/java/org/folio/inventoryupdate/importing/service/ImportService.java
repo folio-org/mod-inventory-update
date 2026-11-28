@@ -36,6 +36,7 @@ import org.folio.inventoryupdate.importing.service.delivery.fileimport.SourceXml
 import org.folio.inventoryupdate.importing.service.delivery.respond.Channels;
 import org.folio.inventoryupdate.importing.service.delivery.respond.JobsAndMonitoring;
 import org.folio.inventoryupdate.importing.service.delivery.respond.LogPurging;
+import org.folio.inventoryupdate.importing.service.delivery.respond.MetricsPurging;
 import org.folio.inventoryupdate.importing.service.delivery.respond.Transformations;
 import org.folio.inventoryupdate.importing.utils.SettableClock;
 import org.folio.tlib.RouterCreator;
@@ -105,6 +106,7 @@ public class ImportService implements RouterCreator, TenantInitHooks {
 
     // Systems operations
     validatingHandler(vertx, routerBuilder, "purgeAgedLogs", LogPurging::purgeAgedLogs);
+    validatingHandler(vertx, routerBuilder, "purgeAgedMetrics", MetricsPurging::purgeAgedMetrics);
     validatingHandler(vertx, routerBuilder, "recoverInterruptedChannels", Channels::recoverChannels);
 
     // Importing

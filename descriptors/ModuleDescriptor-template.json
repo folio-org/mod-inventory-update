@@ -557,6 +557,21 @@
             "cron": "0 2 * * *",
             "zone": "CET"
           }
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "pathPattern": "/inventory-import/purge-aged-metrics",
+          "modulePermissions": [
+            "configuration.entries.collection.get",
+            "mod-settings.entries.collection.get",
+            "mod-settings.global.read.mod-inventory-update.manage"
+          ],
+          "schedule": {
+            "cron": "0 2 * * *",
+            "zone": "CET"
+          }
         }
       ]
     }

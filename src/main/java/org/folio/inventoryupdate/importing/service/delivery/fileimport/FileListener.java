@@ -89,7 +89,8 @@ public abstract class FileListener extends VerticleBase {
   }
 
   public boolean importJobPaused() {
-    return fileProcessor != null && fileProcessor.paused();
+    FileProcessor processor = fileProcessor;
+    return processor != null && processor.paused();
   }
 
   public Future<Void> undeploy() {

@@ -63,7 +63,8 @@ public class XmlFileListener extends FileListener {
     vertx.setPeriodic(200, r -> {
       if (isListening() && !importJobPaused() && clear.get()) {
         clear.set(false);
-        boolean processorResuming = fileProcessor != null && fileProcessor.isResuming();
+        FileProcessor currentProcessor = fileProcessor;
+        boolean processorResuming = currentProcessor != null && currentProcessor.isResuming();
         getNextFileIfPossible(fileQueuePassive.get(), processorResuming)
             .onFailure(f -> logger.error("Error when maybe fetching next file {}", f.getMessage()))
             .compose(currentFile -> {
@@ -99,8 +100,9 @@ public class XmlFileListener extends FileListener {
         .withProcessingPipeline(new InventoryBatchUpdater(routingContext), pausedJob)
         .map(processor -> {
           fileQueuePassive.set(false);
-          this.fileProcessor = processor.running();
-          return fileProcessor;
+          FileProcessor runningProcessor = processor.running();
+          this.fileProcessor = runningProcessor;
+          return runningProcessor;
         });
   }
 }

@@ -10,6 +10,7 @@ import io.vertx.ext.web.RoutingContext;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.folio.inventoryupdate.importing.moduledata.Channel;
@@ -23,7 +24,6 @@ public abstract class FileListener extends VerticleBase {
   protected String tenant;
   protected Channel channel;
   protected RoutingContext routingContext;
-  protected volatile FileProcessor fileProcessor;
   protected FileQueue fileQueue;
   protected Vertx deploymentVertx;
   protected String deploymentId;
@@ -31,8 +31,14 @@ public abstract class FileListener extends VerticleBase {
   // For demarcating jobs by start/end
   protected AtomicBoolean fileQueuePassive = new AtomicBoolean(true);
 
+  private final AtomicReference<FileProcessor> fileProcessor = new AtomicReference<>();
+
   public FileProcessor getProcessor() {
-    return fileProcessor;
+    return fileProcessor.get();
+  }
+
+  protected void setProcessor(FileProcessor processor) {
+    fileProcessor.set(processor);
   }
 
   public void updateChannel(Channel channel) {
@@ -89,7 +95,7 @@ public abstract class FileListener extends VerticleBase {
   }
 
   public boolean importJobPaused() {
-    FileProcessor processor = fileProcessor;
+    FileProcessor processor = getProcessor();
     return processor != null && processor.paused();
   }
 

@@ -40,32 +40,36 @@ public class XmlFileProcessor extends FileProcessor {
   /**
    * Creates processing pipeline. With
    * <li>XML transformation</li><li>XML-to-JSON conversion</li><li>batch upserting to inventory storage</li>
-   * <li>reporting</li><li>a new job instance (ImportJob) for logging/reporting to the database</li>
+   * <li>reporting for a new or restored job</li>
    *
    * @param inventoryBatchUpdater component responsible for batch and putting transformed records to inventory
+   * @param pausedJob persisted job to restore from previous verticle deployment, or null to create a new job
    * @return file processor with pipeline
    */
-  public Future<XmlFileProcessor> withProcessingPipeline(String tenant, UUID channelId, Vertx vertx,
-                                                         InventoryBatchUpdater inventoryBatchUpdater) {
-    return new Channel().withTenant(tenant).getById(channelId, configStorage)
-        .map(cfg -> ((Channel) cfg).getTransformationId())
-        .compose(transformationId -> XmlTransformationPipeline.create(vertx, tenant, transformationId))
+  public Future<XmlFileProcessor> withProcessingPipeline(InventoryBatchUpdater inventoryBatchUpdater,
+                                                         ImportJob pausedJob) {
+    Future<ImportJob> job = pausedJob == null
+        ? new Channel().withTenant(tenant).getById(channelId, configStorage)
+            .map(channel -> new ImportJob().initiate((Channel) channel.withCreatingUser(null)))
+        : Future.succeededFuture(pausedJob);
+    return job.compose(currentJob -> XmlTransformationPipeline
+        .create(vertx, tenant, currentJob.getRecord().transformation())
         .compose(pipelineCreated -> {
+          this.importJob = currentJob;
           inventoryBatchUpdater.forFileProcessor(this);
           this.transformationPipeline = pipelineCreated.withTarget(inventoryBatchUpdater);
           this.inventoryBatchUpdater = inventoryBatchUpdater;
           this.reporting = new Reporting(this, tenant, vertx);
+          if (pausedJob == null) {
+            return configStorage.storeEntity(importJob).map(this);
+          }
+          paused = true;
+          Integer amountImported = pausedJob.getRecord().amountImported();
+          if (amountImported != null) {
+            reporting.incrementRecordsProcessed(amountImported);
+          }
           return Future.succeededFuture(this);
-        })
-        .compose(p -> p.withJobLog(channelId));
-  }
-
-  private Future<XmlFileProcessor> withJobLog(UUID channelId) {
-    return new Channel().withTenant(tenant).getById(channelId, configStorage)
-        .compose(channel -> {
-          importJob = new ImportJob().initiate((Channel) channel.withCreatingUser(null));
-          return configStorage.storeEntity(importJob);
-        }).compose(v -> Future.succeededFuture(this));
+        }));
   }
 
   @Override
@@ -82,27 +86,22 @@ public class XmlFileProcessor extends FileProcessor {
    */
   public Future<Void> processFile(SourceFile xmlFile) {
     return reporting.nowProcessing(xmlFile.getName(), channelId)
-        .onFailure(f -> {
-          if (!paused()) {
-            halt("Internal error initialising processing of " + xmlFile.getName() + ":" + f.getMessage());
-          }
-        }).compose(v -> {
+        .onFailure(f -> halt("Internal error initialising processing of " + xmlFile.getName() + ":" + f.getMessage())).compose(v -> {
           Future<Void> fileFinished = inventoryBatchUpdater.startFile();
           try {
             return vertx.executeBlocking(new XmlRecordsReader(xmlFile, transformationPipeline), true)
                 .compose(ignored -> fileFinished)
                 .recover(cause -> {
                   logger.error("Processing failed with {}", cause.getMessage());
-                  if (!paused()) {
-                    halt("Processing of " + xmlFile.getName() + " failed with " + cause.getMessage());
-                  }
+                  halt("Processing of " + xmlFile.getName() + " failed with " + cause.getMessage());
                   inventoryBatchUpdater.failCurrentFile(cause);
                   return Future.succeededFuture();
                 });
           } catch (Exception e) {
             return Future.failedFuture("Could not open XML source file for importing " + e.getMessage());
           }
-        });
+        }).compose(ignored -> pausePersisted(),
+            failure -> pausePersisted().compose(ignored -> Future.failedFuture(failure)));
   }
 
   public String getStats() {

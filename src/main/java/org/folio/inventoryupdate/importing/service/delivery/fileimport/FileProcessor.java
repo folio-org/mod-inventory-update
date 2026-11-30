@@ -13,11 +13,12 @@ public abstract class FileProcessor {
   ImportJob importJob;
   Reporting reporting;
   FileListener fileListener;
-  boolean paused = false;
+  volatile boolean paused;
   AtomicBoolean running = new AtomicBoolean(false);
   AtomicBoolean resuming = new AtomicBoolean(false);
   EntityStorage configStorage;
   String tenant;
+  private Future<Void> pauseWrite = Future.succeededFuture();
 
   public FileProcessor running() {
     running.set(true);
@@ -43,43 +44,61 @@ public abstract class FileProcessor {
     return paused;
   }
 
-  public boolean isResuming(boolean newValue) {
-    return resuming.getAndSet(newValue);
+  public boolean isResuming() {
+    return resuming.get();
   }
 
-  public void pause() {
+  public void setResuming(boolean resuming) {
+    this.resuming.set(resuming);
+  }
+
+  // Ensure that an operator and a fatal error do not both mark the job paused at the same time.
+  public synchronized Future<Void> pause() {
+    if (paused) {
+      return pauseWrite;
+    }
     paused = true;
-    importJob.logStatus(ImportJob.JobStatus.PAUSED,
+    pauseWrite = importJob.logStatus(ImportJob.JobStatus.PAUSED,
         "On operator's request", reporting.getRecordsProcessed(), configStorage);
     reporting.log("Job paused");
     reporting.reportFileStats();
+    return pauseWrite;
   }
 
-  public Future<Void> resume(boolean discardFileInProcess) {
-    return fileListener.fileQueue.currentlyPromotedFile()
+  public Future<Boolean> resume(boolean discardFileInProcess) {
+    return pausePersisted()
+        .compose(v -> fileListener.fileQueue.currentlyPromotedFile())
         .compose(file -> {
           if (discardFileInProcess && file != null) {
-            return file.discard().map(true);
-          } else {
-            return Future.succeededFuture(false);
+            return file.discard().compose(v -> resumeWithRemainingFiles(true, false));
           }
-        })
-        .compose(fileDiscarded -> this.fileListener.fileQueue.isEmpty().compose(noMoreFiles -> {
+          return resumeWithRemainingFiles(false, file != null);
+        });
+  }
+
+  private Future<Boolean> resumeWithRemainingFiles(boolean fileDiscarded, boolean promotedFileRetained) {
+    return fileListener.fileQueue.isEmpty()
+        .compose(noMoreFiles -> {
           if (fileDiscarded && noMoreFiles) {
             return importJob
                 .logStatus(ImportJob.JobStatus.DONE, "", reporting.getRecordsProcessed(), configStorage)
                 .compose(v -> logFinish(reporting.getRecordsProcessed()))
-                .onSuccess(v -> fileListener.markFileQueuePassive());
-          } else {
-            return importJob
-                .logStatus(ImportJob.JobStatus.RUNNING, "", reporting.getRecordsProcessed(), configStorage);
+                .onSuccess(v -> fileListener.markFileQueuePassive())
+                .map(true);
           }
-        }).compose(v -> {
-          paused = false;
-          isResuming(true);
-          return Future.succeededFuture();
+          if (noMoreFiles && !promotedFileRetained) {
+            return Future.succeededFuture(false);
+          }
+          return importJob
+              .logStatus(ImportJob.JobStatus.RUNNING, "", reporting.getRecordsProcessed(), configStorage)
+              .map(true);
         })
-      );
+        .onSuccess(resumed -> {
+          if (resumed) {
+            setResuming(promotedFileRetained);
+            paused = false;
+          }
+        });
   }
 
   public ImportJob getImportJob() {
@@ -90,13 +109,21 @@ public abstract class FileProcessor {
     return channelId;
   }
 
-  public void halt(String errorMessage) {
+  public synchronized void halt(String errorMessage) {
+    if (paused) {
+      return;
+    }
     paused = true;
+    pauseWrite = importJob.logStatus(
+        ImportJob.JobStatus.PAUSED, errorMessage, reporting.getRecordsProcessed(), configStorage);
     reporting.log(errorMessage);
     reporting.incrementFilesProcessed();
-    importJob.logStatus(ImportJob.JobStatus.PAUSED, errorMessage, reporting.getRecordsProcessed(), configStorage);
     reporting.reportFileStats();
     reporting.reportFileQueueStats(false);
+  }
+
+  synchronized Future<Void> pausePersisted() {
+    return pauseWrite;
   }
 
   public Future<Boolean> fileQueueDone(boolean atEndOfCurrentFile) {

@@ -1593,37 +1593,103 @@ public class ImportTests extends InventoryUpdateTestBase {
 
   @Test
   public void willPauseOnFatalErrorAndCanResumeWithCurrentFile() {
-    configureSamplePipeline();
-    String channelId = Files.JSON_CHANNEL.getString("id");
-    String transformationId = Files.JSON_TRANSFORMATION_CONFIG.getString("id");
-    getRecordById(Service.PATH_CHANNELS, channelId);
-    getRecordById(Service.PATH_TRANSFORMATIONS, transformationId);
-
-    fakeFolioApis.instanceStorage.failOnGetRecords = true;
-    postSourceXml(Service.PATH_CHANNELS + "/" + channelId + "/upload?fileName=sourcefile.xml",
-        Files.createCollectionOfInventoryXmlRecordsWithDeletes(1, 1, "200"), 200);
-    await().until(() -> getRecordById(PATH_CHANNELS, channelId).extract().path("fileInProcess"), is("sourcefile.xml"));
-    await().until(() -> getTotalRecords(Service.PATH_IMPORT_JOBS), is(1));
-    String jobId = getRecords(Service.PATH_IMPORT_JOBS).extract().path("importJobs[0].id");
-    await().until(() -> getRecordById(Service.PATH_IMPORT_JOBS, jobId).extract().path("status"), is("PAUSED"));
-    await().until(() -> getRecordById(PATH_CHANNELS, channelId).extract().path("fileInProcess"), is("sourcefile.xml"));
-
-    fakeFolioApis.instanceStorage.failOnGetRecords = false;
-    given()
-        .baseUri(BASE_URI_INVENTORY_UPDATE)
-        .header(Service.OKAPI_TENANT)
-        .header(Service.OKAPI_URL)
-        .header(Service.OKAPI_TOKEN)
-        .post("/inventory-import/channels/" + channelId + "/resume-job")
-        .then().statusCode(200);
-
-    await().until(() -> getRecordById(Service.PATH_IMPORT_JOBS, jobId).extract().path("status"), is("DONE"));
-    await().until(() -> getRecordById(PATH_CHANNELS, channelId).extract().path("fileInProcess"), is("no file in process"));
-    assertThat("Instances in storage", fakeFolioApis.instanceStorage.getRecords().size(), is(1));
+    assertCanResumeAfterFatalError(false, false);
   }
 
   @Test
-  public void willPauseOnFatalErrorAndCanResumeWhileSkippingCurrentFile() {
+  public void willRestorePausedJobAndRetryCurrentFileAfterCommission() {
+    assertCanResumeAfterFatalError(true, false);
+  }
+
+  @Test
+  public void willRestorePausedJobAndSkipCurrentFileAfterCommission() {
+    assertCanResumeAfterFatalError(true, true);
+  }
+
+  @Test
+  public void willRestoreOnlyLatestJobWhenSeveralJobsArePaused() {
+    String channelId = Files.JSON_CHANNEL.getString("id");
+    String latestJobId = pauseJobWithFatalError();
+    fakeFolioApis.instanceStorage.failOnGetRecords = false;
+    String olderJobId = UUID.randomUUID().toString();
+    JsonObject olderJob = Files.JSON_IMPORT_JOB.copy()
+        .put("id", olderJobId)
+        .put("status", "PAUSED")
+        .put("started", SettableClock.getLocalDateTime().minusDays(1).toString());
+    olderJob.remove("finished");
+    postJsonObject(Service.PATH_IMPORT_JOBS, olderJob);
+
+    postChannelAction(channelId, "decommission", 200);
+    postChannelAction(channelId, "commission", 200);
+    postChannelAction(channelId, "resume-job", 200);
+
+    await().until(() -> getRecordById(Service.PATH_IMPORT_JOBS, latestJobId).extract().path("status"), is("DONE"));
+    getRecordById(Service.PATH_IMPORT_JOBS, olderJobId).body("status", is("PAUSED"));
+    assertThat(getTotalRecords(Service.PATH_IMPORT_JOBS), is(2));
+  }
+
+  @Test
+  public void willIgnoreLegacyPausedJobWhenLatestJobIsDone() {
+    configureSamplePipeline();
+    String channelId = Files.JSON_CHANNEL.getString("id");
+    String olderJobId = UUID.randomUUID().toString();
+    LocalDateTime now = SettableClock.getLocalDateTime();
+    JsonObject olderJob = Files.JSON_IMPORT_JOB.copy()
+        .put("id", olderJobId)
+        .put("status", "PAUSED")
+        .put("started", now.minusDays(2).toString());
+    olderJob.remove("finished");
+    postJsonObject(Service.PATH_IMPORT_JOBS, olderJob);
+    postJsonObject(Service.PATH_IMPORT_JOBS, Files.JSON_IMPORT_JOB.copy()
+        .put("started", now.minusDays(1).toString())
+        .put("finished", now.minusDays(1).plusMinutes(1).toString()));
+
+    postChannelAction(channelId, "decommission", 200);
+    postChannelAction(channelId, "commission", 200);
+    postChannelAction(channelId, "resume-job", 404).body(startsWith("No paused job to resume"));
+
+    postSourceXml(Service.PATH_CHANNELS + "/" + channelId + "/upload?fileName=sourcefile.xml",
+        Files.createCollectionOfInventoryXmlRecordsWithDeletes(1, 1, "200"), 200);
+    await().until(() -> getTotalRecords(Service.PATH_IMPORT_JOBS), is(3));
+    await().until(() -> getRecords(Service.PATH_IMPORT_JOBS)
+        .extract().path("importJobs.findAll { it.status == 'DONE' }.size()"), is(2));
+    getRecordById(Service.PATH_IMPORT_JOBS, olderJobId).body("status", is("PAUSED"));
+  }
+
+  private void assertCanResumeAfterFatalError(boolean recommission, boolean skipCurrentFile) {
+    String channelId = Files.JSON_CHANNEL.getString("id");
+    String jobId = pauseJobWithFatalError();
+    fakeFolioApis.instanceStorage.failOnGetRecords = false;
+    if (recommission) {
+      postChannelAction(channelId, "decommission", 200);
+      postChannelAction(channelId, "commission", 200);
+      assertThat(getRecordById(Service.PATH_IMPORT_JOBS, jobId).extract().path("status"), is("PAUSED"));
+      assertThat(getRecordById(PATH_CHANNELS, channelId).extract().path("fileInProcess"), is("sourcefile.xml"));
+      assertThat(getTotalRecords(Service.PATH_IMPORT_JOBS), is(1));
+    }
+
+    postChannelAction(channelId, skipCurrentFile ? "resume-job?skipCurrentFile=true" : "resume-job", 200);
+
+    await().until(() -> getRecordById(Service.PATH_IMPORT_JOBS, jobId).extract().path("status"), is("DONE"));
+    await().until(() -> getRecordById(PATH_CHANNELS, channelId).extract().path("fileInProcess"), is("no file in process"));
+    assertThat(getTotalRecords(Service.PATH_IMPORT_JOBS), is(1));
+    assertThat("Instances in storage", fakeFolioApis.instanceStorage.getRecords().size(), is(skipCurrentFile ? 0 : 1));
+  }
+
+  @Test
+  public void willKeepRestoredJobPausedIfQueueWasCleared() {
+    String channelId = Files.JSON_CHANNEL.getString("id");
+    String jobId = pauseJobWithFatalError();
+    fakeFolioApis.instanceStorage.failOnGetRecords = false;
+    postChannelAction(channelId, "decommission?retainQueue=false", 200);
+    postChannelAction(channelId, "commission", 200);
+    postChannelAction(channelId, "resume-job", 404)
+        .body(startsWith("No source files to resume"));
+    assertThat(getRecordById(Service.PATH_IMPORT_JOBS, jobId).extract().path("status"), is("PAUSED"));
+    assertThat(getTotalRecords(Service.PATH_IMPORT_JOBS), is(1));
+  }
+
+  private String pauseJobWithFatalError() {
     configureSamplePipeline();
     String channelId = Files.JSON_CHANNEL.getString("id");
     String transformationId = Files.JSON_TRANSFORMATION_CONFIG.getString("id");
@@ -1639,18 +1705,17 @@ public class ImportTests extends InventoryUpdateTestBase {
     await().until(() -> getRecordById(Service.PATH_IMPORT_JOBS, jobId).extract().path("status"), is("PAUSED"));
     await().until(() -> getRecordById(PATH_CHANNELS, channelId).extract().path("fileInProcess"), is("sourcefile.xml"));
 
-    fakeFolioApis.instanceStorage.failOnGetRecords = false;
-    given()
+    return jobId;
+  }
+
+  private ValidatableResponse postChannelAction(String channelId, String action, int status) {
+    return given()
         .baseUri(BASE_URI_INVENTORY_UPDATE)
         .header(Service.OKAPI_TENANT)
         .header(Service.OKAPI_URL)
         .header(Service.OKAPI_TOKEN)
-        .post("/inventory-import/channels/" + channelId + "/resume-job?skipCurrentFile=true")
-        .then().statusCode(200);
-
-    await().until(() -> getRecordById(Service.PATH_IMPORT_JOBS, jobId).extract().path("status"), is("DONE"));
-    await().until(() -> getRecordById(PATH_CHANNELS, channelId).extract().path("fileInProcess"), is("no file in process"));
-    assertThat("Instances in storage", fakeFolioApis.instanceStorage.getRecords().size(), is(0));
+        .post(Service.PATH_CHANNELS + "/" + channelId + "/" + action)
+        .then().statusCode(status);
   }
 
 

@@ -273,6 +273,20 @@ public class ImportJob extends Entity {
         + ")";
   }
 
+  public Future<ImportJob> findLatestJobIfPaused(EntityStorage db, UUID channelId) {
+    return SqlTemplate.forQuery(db.getTenantPool().getPool(),
+            "SELECT * FROM (SELECT * FROM " + db.schema() + "." + table()
+                + " WHERE channel_id = #{channelId}"
+                + " ORDER BY started DESC, created_date DESC NULLS LAST, id DESC LIMIT 1) latest"
+                + " WHERE latest.status = 'PAUSED'")
+        .mapTo(fromRow())
+        .execute(Map.of("channelId", channelId))
+        .map(rows -> {
+          var jobs = rows.iterator();
+          return jobs.hasNext() ? (ImportJob) jobs.next() : null;
+        });
+  }
+
   public Future<Integer> changeRunningToInterruptedByChannelId(EntityStorage db, UUID channelId) {
     String template = "UPDATE " + db.schema() + "." + table()
         + " SET "

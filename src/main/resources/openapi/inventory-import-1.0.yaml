@@ -238,7 +238,9 @@ paths:
           type: string
     post:
       operationId: commission
-      description: start verticle that listens for incoming source records in given channel
+      description: >
+        Start the channel's file listener. If the channel's latest import job is paused,
+        the listener restores it and waits for a resume-job request before processing files.
       responses:
         "200":
           description: OK
@@ -370,7 +372,9 @@ paths:
           type: string
     post:
       operationId: resumeJob
-      description: resume file processing for a paused job in the given channel
+      description: >
+        Resume file processing for a paused job in the given channel. If the channel
+        has no source files to resume, the job stays paused and the request returns 404.
       responses:
         "200":
           description: OK

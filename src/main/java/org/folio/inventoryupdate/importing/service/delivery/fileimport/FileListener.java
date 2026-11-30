@@ -23,7 +23,7 @@ public abstract class FileListener extends VerticleBase {
   protected String tenant;
   protected Channel channel;
   protected RoutingContext routingContext;
-  protected FileProcessor fileProcessor;
+  protected volatile FileProcessor fileProcessor;
   protected FileQueue fileQueue;
   protected Vertx deploymentVertx;
   protected String deploymentId;
@@ -118,7 +118,7 @@ public abstract class FileListener extends VerticleBase {
         })
         .recover(e -> {
           logger.error("Couldn't start file processor verticle for tenant [{}] and channel ID [{}].",
-              tenant, channel.getRecord().name());
+              tenant, channel.getId(), e);
           return Future.failedFuture("Couldn't launch file processor for channel ["
               + channel.getRecord().name() + "].");
         });

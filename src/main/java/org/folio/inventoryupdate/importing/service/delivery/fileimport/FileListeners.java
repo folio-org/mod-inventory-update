@@ -62,7 +62,8 @@ public final class FileListeners {
               String jobsMarkedInterrupted = jobsInterrupted > 0
                   ? jobsInterrupted + " previous job was marked 'RUNNING', now marked 'INTERRUPTED'. " : "";
               return listenerVerticle.deploy().map(resp -> jobsMarkedInterrupted + resp);
-            });
+            })
+            .onFailure(error -> FILE_LISTENERS.get(request.tenant()).remove(channel.getId(), listenerVerticle));
       } else {
         return Future.succeededFuture(
             "File listener already commissioned for channel [" + channel.getName() + "].");
@@ -85,9 +86,13 @@ public final class FileListeners {
     if (fileListener != null) {
       return channel.setEnabledListening(false, channel.isListeningIfEnabled(), request.entityStorage())
           .compose(na -> fileListener.undeploy())
-          .map(na -> {
-            ImportService.getFileQueue(request, channel.getId()).initialize(retainQueue);
-            return FILE_LISTENERS.get(request.tenant()).remove(channel.getId());
+          .compose(na -> {
+            FileProcessor processor = fileListener.getProcessor();
+            Future<Void> pausePersisted = processor == null
+                ? Future.succeededFuture() : processor.pausePersisted();
+            return pausePersisted
+                .compose(v -> ImportService.getFileQueue(request, channel.getId()).initialize(retainQueue))
+                .andThen(result -> FILE_LISTENERS.get(request.tenant()).remove(channel.getId(), fileListener));
           }).map("Channel decommissioned." + channel.getRecord().name());
     } else {
       return Future.succeededFuture(

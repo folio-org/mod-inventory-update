@@ -86,7 +86,9 @@ public class XmlFileProcessor extends FileProcessor {
    */
   public Future<Void> processFile(SourceFile xmlFile) {
     return reporting.nowProcessing(xmlFile.getName(), channelId)
-        .onFailure(f -> halt("Internal error initialising processing of " + xmlFile.getName() + ":" + f.getMessage())).compose(v -> {
+        .onFailure(f -> halt("Internal error initialising processing of "
+            + xmlFile.getName() + ":" + f.getMessage()))
+        .compose(v -> {
           Future<Void> fileFinished = inventoryBatchUpdater.startFile();
           try {
             return vertx.executeBlocking(new XmlRecordsReader(xmlFile, transformationPipeline), true)

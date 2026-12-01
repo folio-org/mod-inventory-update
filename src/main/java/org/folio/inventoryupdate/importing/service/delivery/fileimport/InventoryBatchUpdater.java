@@ -243,9 +243,7 @@ public class InventoryBatchUpdater implements RecordReceiver {
             + detail;
     logger.error(message, failure);
 
-    if (!fileProcessor.paused()) {
-      fileProcessor.halt(message);
-    }
+    fileProcessor.halt(message);
     failCurrentFile(failure);
   }
 

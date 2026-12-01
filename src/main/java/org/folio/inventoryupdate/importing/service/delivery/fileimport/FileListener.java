@@ -10,6 +10,7 @@ import io.vertx.ext.web.RoutingContext;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.folio.inventoryupdate.importing.moduledata.Channel;
@@ -23,7 +24,6 @@ public abstract class FileListener extends VerticleBase {
   protected String tenant;
   protected Channel channel;
   protected RoutingContext routingContext;
-  protected FileProcessor fileProcessor;
   protected FileQueue fileQueue;
   protected Vertx deploymentVertx;
   protected String deploymentId;
@@ -31,8 +31,14 @@ public abstract class FileListener extends VerticleBase {
   // For demarcating jobs by start/end
   protected AtomicBoolean fileQueuePassive = new AtomicBoolean(true);
 
+  private final AtomicReference<FileProcessor> fileProcessor = new AtomicReference<>();
+
   public FileProcessor getProcessor() {
-    return fileProcessor;
+    return fileProcessor.get();
+  }
+
+  protected void setProcessor(FileProcessor processor) {
+    fileProcessor.set(processor);
   }
 
   public void updateChannel(Channel channel) {
@@ -89,7 +95,8 @@ public abstract class FileListener extends VerticleBase {
   }
 
   public boolean importJobPaused() {
-    return fileProcessor != null && fileProcessor.paused();
+    FileProcessor processor = getProcessor();
+    return processor != null && processor.paused();
   }
 
   public Future<Void> undeploy() {
@@ -118,7 +125,7 @@ public abstract class FileListener extends VerticleBase {
         })
         .recover(e -> {
           logger.error("Couldn't start file processor verticle for tenant [{}] and channel ID [{}].",
-              tenant, channel.getRecord().name());
+              tenant, channel.getId(), e);
           return Future.failedFuture("Couldn't launch file processor for channel ["
               + channel.getRecord().name() + "].");
         });

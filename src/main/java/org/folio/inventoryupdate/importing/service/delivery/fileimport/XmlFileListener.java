@@ -1,8 +1,11 @@
 package org.folio.inventoryupdate.importing.service.delivery.fileimport;
 
 import io.vertx.core.Future;
+import io.vertx.core.Promise;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.folio.inventoryupdate.importing.moduledata.Channel;
+import org.folio.inventoryupdate.importing.moduledata.ImportJob;
+import org.folio.inventoryupdate.importing.moduledata.database.EntityStorage;
 import org.folio.inventoryupdate.importing.service.ImportService;
 import org.folio.inventoryupdate.importing.service.ServiceRequest;
 
@@ -29,8 +32,25 @@ public class XmlFileListener extends FileListener {
             + "for channel {} [{}], tenant [{}}].",
         this::deploymentID, () -> channel.getName(), () -> channel.getId(), () -> tenant);
 
-    listen();
-    return super.start();
+    /*
+     Start source file listener for the channel.
+     If the channel's latest job has status 'PAUSED', then restore the paused job. The listener will wait for
+     `resume-job` before processing files under that job.
+     Otherwise, the listening channel will create a new job when it picks up a file from the queue.
+    */
+    return new ImportJob().findLatestJobIfPaused(new EntityStorage(vertx, tenant), getConfigId())
+        .compose(pausedJob -> pausedJob == null
+            ? Future.succeededFuture()
+            : initializeProcessor(pausedJob).mapEmpty())
+        .compose(ignored -> {
+          Promise<Void> listening = Promise.promise();
+          // The polling timer must be owned by this verticle so undeploy cancels it.
+          context.runOnContext(event -> {
+            listen();
+            listening.complete();
+          });
+          return listening.future();
+        });
   }
 
   public boolean isListening() {
@@ -43,15 +63,17 @@ public class XmlFileListener extends FileListener {
     vertx.setPeriodic(200, r -> {
       if (isListening() && !importJobPaused() && clear.get()) {
         clear.set(false);
-        boolean processorResuming = fileProcessor != null && fileProcessor.isResuming(false);
+        FileProcessor currentProcessor = getProcessor();
+        boolean processorResuming = currentProcessor != null && currentProcessor.isResuming();
         getNextFileIfPossible(fileQueuePassive.get(), processorResuming)
             .onFailure(f -> logger.error("Error when maybe fetching next file {}", f.getMessage()))
             .compose(currentFile -> {
               if (currentFile != null) {  // null if queue is either empty or already has a file in progress
-                boolean queueWentFromPassiveToActive = fileQueuePassive.getAndSet(false);
-                // Continue existing job if any (= not activating), or instantiate a new (= activating).
-                return getFileProcessor(queueWentFromPassiveToActive)
-                    .compose(fileProcessor -> fileProcessor.processFile(currentFile))
+                return getFileProcessor(fileQueuePassive.get())
+                    .compose(processor -> {
+                      processor.setResuming(false);
+                      return processor.processFile(currentFile);
+                    })
                     .compose(na -> {
                       if (!importJobPaused()) { // if paused mid-file, keep file to resume
                         return currentFile.discard().mapEmpty();
@@ -69,16 +91,18 @@ public class XmlFileListener extends FileListener {
   }
 
   public Future<FileProcessor> getFileProcessor(boolean instantiate) {
-    if (instantiate) {
-      return new XmlFileProcessor(vertx, tenant, getConfigId())
-          .forFileListener(this)
-          .withProcessingPipeline(tenant, getConfigId(), vertx, new InventoryBatchUpdater(routingContext))
-          .compose(newFileProcessor -> {
-            this.fileProcessor = newFileProcessor.running();
-            return Future.succeededFuture(fileProcessor);
-          });
-    } else {
-      return Future.succeededFuture(fileProcessor);
-    }
+    return instantiate ? initializeProcessor(null) : Future.succeededFuture(getProcessor());
+  }
+
+  private Future<FileProcessor> initializeProcessor(ImportJob pausedJob) {
+    return new XmlFileProcessor(vertx, tenant, getConfigId())
+        .forFileListener(this)
+        .withProcessingPipeline(new InventoryBatchUpdater(routingContext), pausedJob)
+        .map(processor -> {
+          fileQueuePassive.set(false);
+          FileProcessor runningProcessor = processor.running();
+          setProcessor(runningProcessor);
+          return runningProcessor;
+        });
   }
 }

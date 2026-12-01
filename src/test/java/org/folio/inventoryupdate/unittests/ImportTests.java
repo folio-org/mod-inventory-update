@@ -22,6 +22,7 @@ import io.restassured.specification.RequestSpecification;
 import io.vertx.core.Future;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
+import io.vertx.sqlclient.Tuple;
 import java.io.File;
 import java.time.Clock;
 import java.time.Instant;
@@ -57,6 +58,7 @@ import org.folio.inventoryupdate.unittests.fixtures.Files;
 import org.folio.inventoryupdate.importing.utils.SettableClock;
 import org.folio.okapi.common.XOkapiHeaders;
 import org.folio.okapi.testing.UtilityClassTester;
+import org.folio.tlib.postgres.TenantPgPool;
 import org.folio.tlib.postgres.testing.TenantPgPoolContainer;
 import org.junit.*;
 import org.slf4j.Logger;
@@ -1859,6 +1861,66 @@ public class ImportTests extends InventoryUpdateTestBase {
         .extract().response();
 
     getRecords(Service.PATH_IMPORT_JOBS).body("totalRecords", is(1));
+  }
+
+  @Test
+  public void willPurgeAgedMetricsUsingDefaultThreshold() throws Exception {
+    verifyMetricsPurging(1);
+  }
+
+  @Test
+  public void willPurgeAgedMetricsUsingSettingsEntry() throws Exception {
+    FakeFolioApisForImporting.post("/settings/entries", new JsonObject()
+        .put("id", UUID.randomUUID().toString())
+        .put("scope", "mod-inventory-update")
+        .put("key", "PURGE_METRICS_AFTER")
+        .put("value", "2 MONTHS"));
+
+    verifyMetricsPurging(2);
+  }
+
+  private void verifyMetricsPurging(int expectedDeleted) throws Exception {
+    TenantPgPool pool = TenantPgPool.pool(vertx, Service.TENANT);
+    String schema = pool.getSchema();
+    LocalDateTime now = SettableClock.getLocalDateTime();
+    List<LocalDateTime> startTimes = List.of(now.minusMonths(4), now.minusWeeks(10), now.minusMonths(1));
+    List<UUID> fileIds = new ArrayList<>();
+    List<UUID> outcomeIds = new ArrayList<>();
+    for (LocalDateTime started : startTimes) {
+      UUID fileId = UUID.randomUUID();
+      UUID outcomeId = UUID.randomUUID();
+      fileIds.add(fileId);
+      outcomeIds.add(outcomeId);
+      pool.preparedQuery("INSERT INTO " + schema + ".processed_file (id, filename, started, finished, source_records)"
+              + " VALUES ($1, 'test.xml', $2, $3, 1)")
+          .execute(Tuple.of(fileId, started, started.plusMinutes(1)))
+          .compose(ignored -> pool.preparedQuery("INSERT INTO " + schema
+                  + ".outcome (id, processed_file_id, entity, transaction, outcome, count)"
+                  + " VALUES ($1, $2, 'INSTANCE', 'CREATE', 'COMPLETED', 1)")
+              .execute(Tuple.of(outcomeId, fileId)))
+          .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+    }
+
+    given()
+        .baseUri(BASE_URI_INVENTORY_UPDATE)
+        .header(Service.OKAPI_TENANT)
+        .header(Service.OKAPI_URL)
+        .header(Service.OKAPI_TOKEN)
+        .contentType(ContentType.JSON)
+        .header(XOkapiHeaders.REQUEST_ID, "purge-aged-metrics")
+        .spec(timeoutConfig(10000))
+        .when().post("inventory-import/purge-aged-metrics")
+        .then().log().ifValidationFails().statusCode(204);
+
+    var remaining = pool.query("""
+        SELECT ARRAY(SELECT id FROM %s.processed_file) AS file_ids,
+               ARRAY(SELECT id FROM %s.outcome) AS outcome_ids
+        """.formatted(schema, schema)).execute()
+        .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS).iterator().next();
+    assertThat(Arrays.asList(remaining.getArrayOfUUIDs("file_ids")),
+        containsInAnyOrder(fileIds.subList(expectedDeleted, fileIds.size()).toArray(UUID[]::new)));
+    assertThat(Arrays.asList(remaining.getArrayOfUUIDs("outcome_ids")),
+        containsInAnyOrder(outcomeIds.subList(expectedDeleted, outcomeIds.size()).toArray(UUID[]::new)));
   }
 
   @Test

@@ -1112,6 +1112,14 @@ paths:
         "201":
           description: No content
 
+  /inventory-import/purge-aged-metrics:
+    post:
+      operationId: purgeAgedMetrics
+      description: Delete old import metrics from storage
+      responses:
+        "204":
+          description: No content
+
   /inventory-import/recover-interrupted-channels:
     post:
       operationId: recoverInterruptedChannels

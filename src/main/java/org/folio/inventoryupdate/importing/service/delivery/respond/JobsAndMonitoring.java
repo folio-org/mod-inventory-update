@@ -243,9 +243,8 @@ public final class JobsAndMonitoring extends EntityResponses {
             return responseText(request.routingContext(), 404)
                 .end("No running job to pause found for this channel, [" + channelUuid + "].");
           } else {
-            processor.pause();
-            return responseText(request.routingContext(), 200)
-                .end("Processing paused for channel [" + channelUuid + "].");
+            return processor.pause().compose(ignored -> responseText(request.routingContext(), 200)
+                .end("Processing paused for channel [" + channelUuid + "]."));
           }
         } else {
           return responseText(request.routingContext(), 404)
@@ -269,8 +268,11 @@ public final class JobsAndMonitoring extends EntityResponses {
               .getFileListener(request.tenant(), channelUuid).getProcessor();
           if (processor != null && processor.paused()) {
             return processor.resume(discardFileInProcess)
-                .compose(na -> responseText(request.routingContext(), 200)
-                    .end("Processing resumed for channel [" + channelId + "]."));
+                .compose(resumed -> resumed
+                    ? responseText(request.routingContext(), 200)
+                        .end("Processing resumed for channel [" + channelId + "].")
+                    : responseText(request.routingContext(), 404)
+                        .end("No source files to resume for channel [" + channelId + "]."));
           } else {
             return responseText(request.routingContext(), 404)
                 .end("No paused job to resume found for this channel [" + channelId + "].");
